@@ -1,0 +1,734 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { Volume2, VolumeX, Sparkles, Play, Settings, Home, X } from 'lucide-react';
+
+const RacingGame = () => {
+  const [screen, setScreen] = useState('home');
+  const [score, setScore] = useState(0);
+  const [gameOver, setGameOver] = useState(false);
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [vfxEnabled, setVfxEnabled] = useState(true);
+  const [showExitDialog, setShowExitDialog] = useState(false);
+  const [playerPos, setPlayerPos] = useState(50);
+  const [playerVelocity, setPlayerVelocity] = useState(0);
+  const [cars, setCars] = useState([]);
+  const [roadOffset, setRoadOffset] = useState(0);
+  const [trees, setTrees] = useState([]);
+  const [particles, setParticles] = useState([]);
+  const [screenShake, setScreenShake] = useState(0);
+  const [speedLines, setSpeedLines] = useState([]);
+  const [explosion, setExplosion] = useState(null);
+  
+  const gameLoopRef = useRef(null);
+  const keysPressed = useRef({});
+  const audioContextRef = useRef(null);
+  const engineSoundRef = useRef(null);
+
+  // Sound effects functions
+  const initAudio = () => {
+    if (!audioContextRef.current && soundEnabled) {
+      audioContextRef.current = new (window.AudioContext || window.webkitAudioContext)();
+    }
+  };
+
+  const playEngineSound = () => {
+    if (!soundEnabled || !audioContextRef.current) return;
+    
+    if (!engineSoundRef.current) {
+      const oscillator = audioContextRef.current.createOscillator();
+      const gainNode = audioContextRef.current.createGain();
+      
+      oscillator.type = 'sawtooth';
+      oscillator.frequency.setValueAtTime(80, audioContextRef.current.currentTime);
+      gainNode.gain.setValueAtTime(0.1, audioContextRef.current.currentTime);
+      
+      oscillator.connect(gainNode);
+      gainNode.connect(audioContextRef.current.destination);
+      oscillator.start();
+      
+      engineSoundRef.current = { oscillator, gainNode };
+    }
+  };
+
+  const stopEngineSound = () => {
+    if (engineSoundRef.current) {
+      engineSoundRef.current.oscillator.stop();
+      engineSoundRef.current = null;
+    }
+  };
+
+  const playCrashSound = () => {
+    if (!soundEnabled) return;
+    initAudio();
+    
+    const audioContext = audioContextRef.current;
+    const oscillator = audioContext.createOscillator();
+    const gainNode = audioContext.createGain();
+    
+    oscillator.type = 'sawtooth';
+    oscillator.frequency.setValueAtTime(200, audioContext.currentTime);
+    oscillator.frequency.exponentialRampToValueAtTime(50, audioContext.currentTime + 0.5);
+    
+    gainNode.gain.setValueAtTime(0.3, audioContext.currentTime);
+    gainNode.gain.exponentialRampToValueAtTime(0.01, audioContext.currentTime + 0.5);
+    
+    oscillator.connect(gainNode);
+    gainNode.connect(audioContext.destination);
+    
+    oscillator.start();
+    oscillator.stop(audioContext.currentTime + 0.5);
+  };
+
+  const playMilestoneSound = () => {
+    if (!soundEnabled) return;
+    initAudio();
+    
+    const audioContext = audioContextRef.current;
+    const oscillator = audioContext.createOscillator();
+    const gainNode = audioContext.createGain();
+    
+    oscillator.type = 'sine';
+    oscillator.frequency.setValueAtTime(400, audioContext.currentTime);
+    oscillator.frequency.exponentialRampToValueAtTime(800, audioContext.currentTime + 0.2);
+    
+    gainNode.gain.setValueAtTime(0.2, audioContext.currentTime);
+    gainNode.gain.exponentialRampToValueAtTime(0.01, audioContext.currentTime + 0.2);
+    
+    oscillator.connect(gainNode);
+    gainNode.connect(audioContext.destination);
+    
+    oscillator.start();
+    oscillator.stop(audioContext.currentTime + 0.2);
+  };
+
+  // Calculate spawn rate based on score
+  const getSpawnRate = () => {
+    if (score >= 1000) return 0.10; // 5x
+    if (score >= 500) return 0.06;  // 3x
+    if (score >= 200) return 0.04;  // 2x
+    return 0.02;                     // 1x
+  };
+
+  useEffect(() => {
+    if (screen === 'game' && !gameOver) {
+      const handleKeyDown = (e) => {
+        keysPressed.current[e.key] = true;
+      };
+      const handleKeyUp = (e) => {
+        keysPressed.current[e.key] = false;
+      };
+      
+      window.addEventListener('keydown', handleKeyDown);
+      window.addEventListener('keyup', handleKeyUp);
+      
+      return () => {
+        window.removeEventListener('keydown', handleKeyDown);
+        window.removeEventListener('keyup', handleKeyUp);
+      };
+    }
+  }, [screen, gameOver]);
+
+  useEffect(() => {
+    if (screen === 'game' && !gameOver) {
+      initAudio();
+      playEngineSound();
+      
+      gameLoopRef.current = setInterval(() => {
+        setRoadOffset(prev => (prev + 5) % 100);
+        
+        // Realistic car movement with momentum
+        setPlayerVelocity(prev => {
+          let newVelocity = prev * 0.85; // Friction/drag
+          
+          if (keysPressed.current['ArrowLeft']) {
+            newVelocity -= 0.8;
+          }
+          if (keysPressed.current['ArrowRight']) {
+            newVelocity += 0.8;
+          }
+          
+          // Clamp velocity
+          newVelocity = Math.max(-3, Math.min(3, newVelocity));
+          return newVelocity;
+        });
+        
+        setPlayerPos(prev => {
+          const newPos = prev + playerVelocity;
+          return Math.max(20, Math.min(80, newPos));
+        });
+
+        setCars(prevCars => {
+          let newCars = prevCars.map(car => ({
+            ...car,
+            y: car.y + 4,
+            // Add slight weaving for realism
+            x: car.x + (car.drift || 0)
+          })).filter(car => car.y < 105);
+
+          const spawnRate = getSpawnRate();
+          if (Math.random() < spawnRate) {
+            const lanes = [25, 50, 75];
+            const selectedLane = lanes[Math.floor(Math.random() * lanes.length)];
+            newCars.push({
+              id: Date.now(),
+              x: selectedLane,
+              y: -10,
+              color: ['#ef4444', '#3b82f6', '#eab308', '#8b5cf6'][Math.floor(Math.random() * 4)],
+              drift: (Math.random() - 0.5) * 0.1 // Slight random drift
+            });
+          }
+
+          return newCars;
+        });
+
+        setTrees(prevTrees => {
+          let newTrees = prevTrees.map(tree => ({
+            ...tree,
+            y: tree.y + 2
+          })).filter(tree => tree.y < 110);
+
+          if (Math.random() < 0.03) {
+            newTrees.push({
+              id: Date.now() + Math.random(),
+              x: Math.random() < 0.5 ? 5 : 95,
+              y: -5
+            });
+          }
+
+          return newTrees;
+        });
+
+        // Update particles
+        if (vfxEnabled) {
+          setParticles(prev => prev.map(p => ({
+            ...p,
+            y: p.y + 4,
+            opacity: p.opacity - 0.02
+          })).filter(p => p.opacity > 0));
+
+          // Add speed lines
+          if (Math.random() < 0.3) {
+            setSpeedLines(prev => [...prev.slice(-20), {
+              id: Date.now() + Math.random(),
+              x: Math.random() * 100,
+              y: -5
+            }]);
+          }
+
+          setSpeedLines(prev => prev.map(line => ({
+            ...line,
+            y: line.y + 8
+          })).filter(line => line.y < 105));
+        }
+
+        setScore(prev => {
+          const newScore = prev + 1;
+          // Play milestone sound
+          if (newScore === 200 || newScore === 500 || newScore === 1000) {
+            playMilestoneSound();
+          }
+          return newScore;
+        });
+      }, 50);
+
+      return () => {
+        clearInterval(gameLoopRef.current);
+        stopEngineSound();
+      };
+    }
+  }, [screen, gameOver, soundEnabled, vfxEnabled, score, playerVelocity]);
+
+  useEffect(() => {
+    if (screen === 'game' && !gameOver) {
+      for (let car of cars) {
+        // Rectangular collision detection with larger hitboxes
+        const playerY = 90; // Player Y position as percentage
+        
+        // Define car hitboxes - made larger for better detection
+        const playerWidth = 8;
+        const playerHeight = 10;
+        const enemyWidth = 8;
+        const enemyHeight = 10;
+        
+        // Calculate bounding boxes
+        const playerLeft = playerPos - playerWidth / 2;
+        const playerRight = playerPos + playerWidth / 2;
+        const playerTop = playerY - playerHeight / 2;
+        const playerBottom = playerY + playerHeight / 2;
+        
+        const enemyLeft = car.x - enemyWidth / 2;
+        const enemyRight = car.x + enemyWidth / 2;
+        const enemyTop = car.y - enemyHeight / 2;
+        const enemyBottom = car.y + enemyHeight / 2;
+        
+        // Check if rectangles overlap (AABB collision detection)
+        const isColliding = 
+          playerLeft < enemyRight &&
+          playerRight > enemyLeft &&
+          playerTop < enemyBottom &&
+          playerBottom > enemyTop;
+        
+        if (isColliding) {
+          console.log('COLLISION DETECTED!', { 
+            playerPos, 
+            playerY, 
+            carX: car.x, 
+            carY: car.y 
+          });
+          
+          setGameOver(true);
+          playCrashSound();
+          stopEngineSound();
+          
+          // Create explosion effect
+          if (vfxEnabled) {
+            setExplosion({ x: playerPos, y: playerY });
+            setScreenShake(15);
+            
+            // Create explosion particles
+            const explosionParticles = [];
+            for (let i = 0; i < 30; i++) {
+              explosionParticles.push({
+                id: Date.now() + i,
+                x: playerPos + (Math.random() - 0.5) * 10,
+                y: playerY + (Math.random() - 0.5) * 10,
+                opacity: 1,
+                size: Math.random() * 8 + 4
+              });
+            }
+            setParticles(explosionParticles);
+            
+            setTimeout(() => {
+              setExplosion(null);
+              setScreenShake(0);
+            }, 500);
+          }
+          
+          // Break out of loop once collision detected
+          break;
+        } else {
+          // Calculate distance for near-miss effects
+          const distance = Math.sqrt(
+            Math.pow(car.x - playerPos, 2) + 
+            Math.pow(car.y - playerY, 2)
+          );
+          
+          if (distance < 15 && vfxEnabled) {
+            // Create passing particles
+            if (Math.random() < 0.3) {
+              setParticles(prev => [...prev, {
+                id: Date.now() + Math.random(),
+                x: car.x + (Math.random() - 0.5) * 5,
+                y: car.y,
+                opacity: 1,
+                size: 3
+              }]);
+            }
+          }
+        }
+      }
+    }
+  }, [cars, playerPos, screen, gameOver, soundEnabled, vfxEnabled]);
+
+  const startGame = () => {
+    setScreen('game');
+    setScore(0);
+    setGameOver(false);
+    setPlayerPos(50);
+    setPlayerVelocity(0);
+    setCars([]);
+    setTrees([]);
+    setRoadOffset(0);
+    setParticles([]);
+    setSpeedLines([]);
+    setExplosion(null);
+    setScreenShake(0);
+    initAudio();
+  };
+
+  const handleExit = () => {
+    setShowExitDialog(false);
+    setScreen('home');
+  };
+
+  const handleTouch = (direction) => {
+    if (direction === 'left') {
+      setPlayerVelocity(prev => Math.max(-3, prev - 1.5));
+    } else {
+      setPlayerVelocity(prev => Math.min(3, prev + 1.5));
+    }
+  };
+
+  if (screen === 'home') {
+    return (
+      <div className="w-full h-screen bg-gradient-to-b from-blue-900 via-purple-900 to-pink-900 flex flex-col items-center justify-center relative overflow-hidden">
+        <div className="absolute inset-0 opacity-20">
+          {[...Array(20)].map((_, i) => (
+            <div
+              key={i}
+              className="absolute bg-white rounded-full animate-pulse"
+              style={{
+                width: Math.random() * 3 + 1 + 'px',
+                height: Math.random() * 3 + 1 + 'px',
+                left: Math.random() * 100 + '%',
+                top: Math.random() * 100 + '%',
+                animationDelay: Math.random() * 2 + 's'
+              }}
+            />
+          ))}
+        </div>
+        
+        <h1 className="text-6xl font-bold text-white mb-4 animate-bounce">🏎️</h1>
+        <h2 className="text-4xl font-bold text-white mb-12 text-center px-4">
+          Endless Highway Racer
+        </h2>
+        
+        <div className="space-y-4 z-10">
+          <button
+            onClick={startGame}
+            className="flex items-center gap-3 bg-green-500 hover:bg-green-600 text-white px-8 py-4 rounded-lg text-xl font-bold transition shadow-lg"
+          >
+            <Play size={28} /> Play Game
+          </button>
+          
+          <button
+            onClick={() => setScreen('settings')}
+            className="flex items-center gap-3 bg-blue-500 hover:bg-blue-600 text-white px-8 py-4 rounded-lg text-xl font-bold transition shadow-lg"
+          >
+            <Settings size={28} /> Settings
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (screen === 'settings') {
+    return (
+      <div className="w-full h-screen bg-gradient-to-b from-slate-800 to-slate-900 flex flex-col items-center justify-center p-8">
+        <div className="bg-slate-700 rounded-2xl p-8 max-w-md w-full shadow-2xl">
+          <h2 className="text-3xl font-bold text-white mb-8 text-center">Settings</h2>
+          
+          <div className="space-y-6">
+            <div className="flex items-center justify-between bg-slate-600 p-4 rounded-lg">
+              <div className="flex items-center gap-3">
+                {soundEnabled ? <Volume2 className="text-white" /> : <VolumeX className="text-white" />}
+                <span className="text-white font-semibold">Sound</span>
+              </div>
+              <button
+                onClick={() => setSoundEnabled(!soundEnabled)}
+                className={`w-16 h-8 rounded-full transition ${
+                  soundEnabled ? 'bg-green-500' : 'bg-gray-400'
+                }`}
+              >
+                <div className={`w-6 h-6 bg-white rounded-full transition transform ${
+                  soundEnabled ? 'translate-x-9' : 'translate-x-1'
+                }`} />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between bg-slate-600 p-4 rounded-lg">
+              <div className="flex items-center gap-3">
+                <Sparkles className="text-white" />
+                <span className="text-white font-semibold">VFX</span>
+              </div>
+              <button
+                onClick={() => setVfxEnabled(!vfxEnabled)}
+                className={`w-16 h-8 rounded-full transition ${
+                  vfxEnabled ? 'bg-green-500' : 'bg-gray-400'
+                }`}
+              >
+                <div className={`w-6 h-6 bg-white rounded-full transition transform ${
+                  vfxEnabled ? 'translate-x-9' : 'translate-x-1'
+                }`} />
+              </button>
+            </div>
+          </div>
+
+          <button
+            onClick={() => setScreen('home')}
+            className="mt-8 w-full flex items-center justify-center gap-2 bg-blue-500 hover:bg-blue-600 text-white px-6 py-3 rounded-lg font-bold transition"
+          >
+            <Home size={24} /> Back to Home
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div 
+      className="w-full h-screen bg-sky-300 relative overflow-hidden touch-none"
+      style={{
+        transform: screenShake > 0 ? `translate(${Math.random() * screenShake - screenShake/2}px, ${Math.random() * screenShake - screenShake/2}px)` : 'none'
+      }}
+    >
+      {/* Sky and clouds */}
+      <div className="absolute inset-0 bg-gradient-to-b from-sky-400 to-sky-200">
+        {[...Array(5)].map((_, i) => (
+          <div
+            key={i}
+            className="absolute bg-white rounded-full opacity-70"
+            style={{
+              width: 60 + Math.random() * 40 + 'px',
+              height: 30 + Math.random() * 20 + 'px',
+              left: Math.random() * 100 + '%',
+              top: Math.random() * 30 + '%',
+              animation: `float ${10 + Math.random() * 10}s infinite linear`
+            }}
+          />
+        ))}
+      </div>
+
+      {/* Mountains */}
+      <div className="absolute bottom-0 left-0 right-0 h-1/3">
+        <div className="absolute bottom-0 left-0 w-0 h-0 border-l-[150px] border-r-[150px] border-b-[120px] border-l-transparent border-r-transparent border-b-green-700 opacity-40" />
+        <div className="absolute bottom-0 left-1/4 w-0 h-0 border-l-[120px] border-r-[120px] border-b-[100px] border-l-transparent border-r-transparent border-b-green-600 opacity-40" />
+        <div className="absolute bottom-0 right-1/4 w-0 h-0 border-l-[140px] border-r-[140px] border-b-[110px] border-l-transparent border-r-transparent border-b-green-800 opacity-40" />
+      </div>
+
+      {/* Trees */}
+      {trees.map(tree => (
+        <div
+          key={tree.id}
+          className="absolute"
+          style={{
+            left: tree.x + '%',
+            top: tree.y + '%',
+            transform: 'translate(-50%, -50%)'
+          }}
+        >
+          <div className="text-3xl">🌲</div>
+        </div>
+      ))}
+
+      {/* Speed Lines */}
+      {vfxEnabled && speedLines.map(line => (
+        <div
+          key={line.id}
+          className="absolute w-1 bg-white opacity-30"
+          style={{
+            left: line.x + '%',
+            top: line.y + '%',
+            height: '40px',
+            transform: 'translate(-50%, -50%)'
+          }}
+        />
+      ))}
+
+      {/* Particles */}
+      {vfxEnabled && particles.map(particle => (
+        <div
+          key={particle.id}
+          className="absolute rounded-full bg-yellow-400"
+          style={{
+            left: particle.x + '%',
+            top: particle.y + '%',
+            width: particle.size + 'px',
+            height: particle.size + 'px',
+            opacity: particle.opacity,
+            transform: 'translate(-50%, -50%)',
+            boxShadow: '0 0 10px rgba(251, 191, 36, 0.8)'
+          }}
+        />
+      ))}
+
+      {/* Score Panel */}
+      <div className="absolute top-4 left-4 bg-black bg-opacity-70 text-white px-6 py-3 rounded-lg z-20">
+        <div className="text-sm font-semibold">SCORE</div>
+        <div className="text-3xl font-bold">{score}</div>
+        {score >= 200 && (
+          <div className="text-xs mt-1 font-semibold text-yellow-400">
+            {score >= 1000 ? '⚡ EXTREME 5X' : score >= 500 ? '⚡ HARD 3X' : '⚡ FAST 2X'}
+          </div>
+        )}
+      </div>
+
+      {/* Explosion Effect */}
+      {vfxEnabled && explosion && (
+        <div
+          className="absolute transform -translate-x-1/2 -translate-y-1/2 pointer-events-none"
+          style={{
+            left: explosion.x + '%',
+            top: explosion.y + '%'
+          }}
+        >
+          <div className="relative">
+            <div className="absolute w-32 h-32 bg-orange-500 rounded-full animate-ping opacity-75" style={{ animation: 'ping 0.5s ease-out' }} />
+            <div className="absolute w-24 h-24 bg-red-500 rounded-full animate-ping" style={{ animation: 'ping 0.4s ease-out', animationDelay: '0.1s' }} />
+            <div className="absolute w-16 h-16 bg-yellow-400 rounded-full animate-ping" style={{ animation: 'ping 0.3s ease-out', animationDelay: '0.2s' }} />
+          </div>
+        </div>
+      )}
+
+      {/* Exit Button */}
+      <button
+        onClick={() => setShowExitDialog(true)}
+        className="absolute top-4 right-4 bg-red-500 hover:bg-red-600 text-white p-3 rounded-lg z-20"
+      >
+        <X size={24} />
+      </button>
+
+      {/* Road */}
+      <div className="absolute bottom-0 left-1/2 transform -translate-x-1/2 w-3/4 h-full bg-gray-700">
+        {/* Road lines */}
+        {[...Array(10)].map((_, i) => (
+          <div
+            key={i}
+            className="absolute left-1/2 transform -translate-x-1/2 w-2 h-16 bg-white"
+            style={{
+              top: ((i * 100 + roadOffset) % 100) + '%'
+            }}
+          />
+        ))}
+      </div>
+
+      {/* Enemy Cars */}
+      {cars.map(car => (
+        <div
+          key={car.id}
+          className="absolute transform -translate-x-1/2 -translate-y-1/2 transition-all"
+          style={{
+            left: car.x + '%',
+            top: car.y + '%',
+            transform: `translate(-50%, -50%) rotate(${(car.drift || 0) * 100}deg)`
+          }}
+        >
+          <svg width="60" height="80" viewBox="0 0 60 80" className="rotate-180">
+            <defs>
+              <linearGradient id={`grad-${car.id}`} x1="0%" y1="0%" x2="0%" y2="100%">
+                <stop offset="0%" style={{ stopColor: car.color, stopOpacity: 1 }} />
+                <stop offset="100%" style={{ stopColor: '#000', stopOpacity: 1 }} />
+              </linearGradient>
+            </defs>
+            {/* Car body */}
+            <path d="M 20 10 L 10 30 L 5 50 L 10 70 L 50 70 L 55 50 L 50 30 L 40 10 Z" 
+                  fill={`url(#grad-${car.id})`} stroke="#333" strokeWidth="2"/>
+            {/* Windshield */}
+            <rect x="22" y="15" width="16" height="15" fill="#4dd4ff" opacity="0.6" />
+            {/* Lights */}
+            <circle cx="15" cy="72" r="3" fill="#ff3333" />
+            <circle cx="45" cy="72" r="3" fill="#ff3333" />
+            {/* Spoiler */}
+            <rect x="15" y="5" width="30" height="4" fill="#222" />
+          </svg>
+        </div>
+      ))}
+
+      {/* Player Car */}
+      <div
+        className="absolute bottom-24 transform -translate-x-1/2 transition-transform duration-75 ease-out"
+        style={{ 
+          left: playerPos + '%',
+          transform: `translateX(-50%) rotate(${playerVelocity * 3}deg)`
+        }}
+      >
+        <svg width="70" height="90" viewBox="0 0 70 90" className="drop-shadow-2xl">
+          <defs>
+            <linearGradient id="playerGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+              <stop offset="0%" style={{ stopColor: '#6366f1', stopOpacity: 1 }} />
+              <stop offset="50%" style={{ stopColor: '#8b5cf6', stopOpacity: 1 }} />
+              <stop offset="100%" style={{ stopColor: '#1e1b4b', stopOpacity: 1 }} />
+            </linearGradient>
+            <filter id="glow">
+              <feGaussianBlur stdDeviation="2" result="coloredBlur"/>
+              <feMerge>
+                <feMergeNode in="coloredBlur"/>
+                <feMergeNode in="SourceGraphic"/>
+              </feMerge>
+            </filter>
+          </defs>
+          {/* Car body */}
+          <path d="M 25 10 L 15 30 L 8 55 L 12 80 L 58 80 L 62 55 L 55 30 L 45 10 Z" 
+                fill="url(#playerGrad)" stroke="#4c1d95" strokeWidth="2"/>
+          {/* Windshield */}
+          <rect x="27" y="15" width="16" height="20" fill="#22d3ee" opacity="0.7" rx="2" />
+          {/* Neon strips */}
+          <line x1="15" y1="35" x2="12" y2="55" stroke="#22d3ee" strokeWidth="2" filter="url(#glow)" />
+          <line x1="55" y1="35" x2="58" y2="55" stroke="#22d3ee" strokeWidth="2" filter="url(#glow)" />
+          {/* Rear lights */}
+          <rect x="16" y="75" width="8" height="3" fill="#ff3333" rx="1" filter="url(#glow)" />
+          <rect x="46" y="75" width="8" height="3" fill="#ff3333" rx="1" filter="url(#glow)" />
+          {/* Spoiler */}
+          <rect x="18" y="3" width="34" height="5" fill="#1e1b4b" rx="1" />
+          <rect x="15" y="8" width="40" height="2" fill="#7c3aed" />
+          {/* Side details */}
+          <polygon points="20,40 18,50 20,60" fill="#7c3aed" opacity="0.8" />
+          <polygon points="50,40 52,50 50,60" fill="#7c3aed" opacity="0.8" />
+        </svg>
+      </div>
+
+      {/* Mobile Controls */}
+      <div className="absolute bottom-8 left-0 right-0 flex justify-center gap-4 z-20">
+        <button
+          onTouchStart={() => handleTouch('left')}
+          className="bg-blue-500 bg-opacity-70 text-white px-8 py-4 rounded-lg text-2xl font-bold active:bg-blue-600"
+        >
+          ← LEFT
+        </button>
+        <button
+          onTouchStart={() => handleTouch('right')}
+          className="bg-blue-500 bg-opacity-70 text-white px-8 py-4 rounded-lg text-2xl font-bold active:bg-blue-600"
+        >
+          RIGHT →
+        </button>
+      </div>
+
+      {/* Game Over */}
+      {gameOver && (
+        <div className="absolute inset-0 bg-black bg-opacity-80 flex items-center justify-center z-30">
+          <div className="bg-white rounded-2xl p-8 text-center max-w-md">
+            <h2 className="text-4xl font-bold text-red-600 mb-4">GAME OVER!</h2>
+            <p className="text-2xl mb-2">Final Score:</p>
+            <p className="text-5xl font-bold text-blue-600 mb-6">{score}</p>
+            <div className="space-y-3">
+              <button
+                onClick={startGame}
+                className="w-full bg-green-500 hover:bg-green-600 text-white px-6 py-3 rounded-lg font-bold text-xl"
+              >
+                Play Again
+              </button>
+              <button
+                onClick={() => setScreen('home')}
+                className="w-full bg-blue-500 hover:bg-blue-600 text-white px-6 py-3 rounded-lg font-bold text-xl"
+              >
+                Home
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Exit Dialog */}
+      {showExitDialog && (
+        <div className="absolute inset-0 bg-black bg-opacity-80 flex items-center justify-center z-30">
+          <div className="bg-white rounded-2xl p-8 text-center max-w-md">
+            <h2 className="text-3xl font-bold mb-4">Exit Game?</h2>
+            <p className="text-gray-600 mb-6">Your progress will be lost</p>
+            <div className="flex gap-4">
+              <button
+                onClick={handleExit}
+                className="flex-1 bg-red-500 hover:bg-red-600 text-white px-6 py-3 rounded-lg font-bold"
+              >
+                Exit
+              </button>
+              <button
+                onClick={() => setShowExitDialog(false)}
+                className="flex-1 bg-green-500 hover:bg-green-600 text-white px-6 py-3 rounded-lg font-bold"
+              >
+                Continue
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <style jsx>{`
+        @keyframes float {
+          0% { transform: translateX(0); }
+          100% { transform: translateX(-100vw); }
+        }
+      `}</style>
+    </div>
+  );
+};
+
+export default RacingGame;
